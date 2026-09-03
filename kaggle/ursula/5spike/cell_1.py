@@ -90,7 +90,7 @@ PASS_GAIN_MAE_DB = 0.5
 # ── Pretrained — 2spike trunk (same ruler; 256→10 head stays random) ─────────
 # Fix the slug if your dataset is named differently — needs best_model.pt +
 # normalizer.json from a PASSED 2spike run (val-only freq 2.177% / gain 0.416 dB).
-PRETRAINED_DIR = Path('/kaggle/input/notebooks/itorousa/ur-ltas512-2spike')
+PRETRAINED_DIR = Path('/kaggle/input/notebooks/itorousa/ur-2spike')
 PRETRAINED_MODEL_PATH = PRETRAINED_DIR / 'ltas512_2spike/checkpoints/best_model.pt'
 PRETRAINED_NORMALIZER_PATH = PRETRAINED_DIR / 'ltas512_2spike/data/normalizer.json'
 
