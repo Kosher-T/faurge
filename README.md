@@ -73,9 +73,9 @@ graph TD
 
 ---
 
-## 🤖 The Fa-Ur-Ge Triad
+## 🤖 The Dyad + Orchestrator
 
-Instead of semantic text prompting, Faurge is an **audio-to-audio matching engine**. The system compares the physical and latent features of the user's input audio ($A_{in}$) against a high-quality reference recording ($A_{ref}$) using three components:
+Instead of semantic text prompting, Faurge is an **audio-to-audio matching engine**. The system compares the physical and latent features of the user's input audio ($A_{in}$) against a high-quality reference recording ($A_{ref}$) using a deterministic orchestrator plus two agents:
 
 ### 1. Fabian (The Orchestrator)
 Located in `core/bake_orchestrator.py`, Fabian is a high-performance Python script rather than a neural model. He manages the execution pipeline, split-brain routing, VRAM load/unload cycles, and the reflection loop. Fabian acts as a stateless state manager, evaluating physical thresholds to trigger specialist C++ plugins and orchestrating AI inference.
