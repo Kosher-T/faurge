@@ -1,135 +1,163 @@
-"""
-Faurge Bake Orchestrator — The Fabian Orchestrator
+#!/usr/bin/env python3
+"""core/bake_orchestrator.py — Fabian, the deterministic orchestrator.
 
-Fabian is the command and control center of the Faurge system.
-He is NOT an AI agent — he is a conventional Python orchestrator that:
-  - Extracts physical & latent metrics from audio
-  - Assigns a voice cluster label via nearest-centroid matching
-  - Routes signals through specialist C++ plugins (declipper, denoiser, exciter)
-  - Coordinates one-shot AI agents (Ursula, Genesis) in a reflection loop
-  - Enforces VRAM load/unload budgeting
-"""
+Fabian is NOT a neural net. He owns the offline bake pipeline end to end:
+load and window the audio, triage physical damage, wake genesis (lit2, the
+only trained agent in this flow), render the proposed IR and the processed
+proposal, and score how much of the input→reference gap the bake closed on
+metric grounds. The live PipeWire step later consumes exactly this bake
+(docs/agents_flow.md Phase 4/6); offline CLI first, per current direction.
 
+Ursula's slot is a stub until her residual model resumes (paused 2026-09-28);
+nothing in this file depends on her.
+"""
+import json
+from math import gcd
 from pathlib import Path
-from typing import Optional, Tuple, Dict, Any
 
 import numpy as np
+import scipy.signal as ss
+import soundfile as sf
 
-from core.cluster_assigner import ClusterAssigner
-from core import settings
+REPO = Path(__file__).resolve().parent.parent
+SR = 48000
+WINDOW_SEC = 5.0
+HOP_SEC = 0.5
+MODEL_DIR = REPO / 'models' / 'genesis' / 'lit2-s4'
+CLIP_SUBTYPE = 'PCM_16'
+
+
+def load_audio_48k(path, sr=SR):
+    raw, file_sr = sf.read(str(path), always_2d=True)
+    x = raw.astype(np.float64)
+    if file_sr != sr:
+        g = gcd(int(file_sr), sr)
+        x = np.stack([ss.resample_poly(x[:, c], sr // g, int(file_sr) // g)
+                      for c in range(x.shape[1])], axis=1)
+    return x, int(file_sr)
+
+
+def pick_window(x, start_s=None, length_sec=WINDOW_SEC, hop_sec=HOP_SEC):
+    """5 s window; start_s given → fixed; else the loudest 0.5 s-started
+    window. Deterministic in both modes."""
+    n = int(length_sec * SR)
+    if x.ndim == 1:
+        x = x[:, None]
+    if len(x) < n:
+        x = np.pad(x, ((0, n - len(x)), (0, 0)))
+    if start_s is None:
+        rms = np.sqrt(np.mean(np.square(np.lib.stride_tricks.sliding_window_view(
+            x[:, 0], n)[::int(hop_sec * SR)]), axis=1))
+        s = int(np.argmax(rms)) * int(hop_sec * SR)
+    else:
+        s = int(start_s * SR)
+    s = int(np.clip(s, 0, len(x) - n))
+    return x[s:s + n], s / SR
+
+
+def mono(x):
+    return x[:, 0] if x.ndim == 2 else x
+
+
+def rms_dbfs(x):
+    r = np.sqrt(np.mean(np.square(x)) + 1e-20)
+    return float(20 * np.log10(max(r, 1e-12)))
+
+
+def peak_dbfs(x):
+    return float(20 * np.log10(max(float(np.abs(x).max()), 1e-12)))
+
+
+def crest_db(x):
+    return peak_dbfs(x) - rms_dbfs(x)
+
+
+def shape_lsd_db(a, b, sr=SR):
+    """Log-spectral RMSE (dB) between two 5 s windows, level-neutral: each
+    window is RMS-scaled to 0.1 first, so this is shape distance only —
+    level distance is reported separately."""
+    n = min(len(a), len(b))
+
+    def S(x):
+        x = x[:n]
+        r = np.sqrt(np.mean(np.square(x)) + 1e-20)
+        _, _, s = ss.stft(x * (0.1 / max(r, 1e-12)), fs=sr,
+                          nperseg=2048, noverlap=1024)
+        return 20 * np.log10(np.abs(s) + 1e-9)
+    return float(np.sqrt(np.mean(np.square(S(a) - S(b)))))
 
 
 class BakeOrchestrator:
-    """
-    Manages the audio-to-audio matching pipeline from input audio
-    to finalized DSP states and IRs.
-    """
+    def __init__(self, model_dir=None):
+        from agents.genesis import GenesisAgent
+        self.genesis = GenesisAgent(model_dir or MODEL_DIR)
+        self.genesis.load()
+        self.meta = self.genesis.meta['perf']
 
-    def __init__(self, config_path: Optional[Path] = None):
-        self.config_path = config_path
-        self._cluster_assigner: Optional[ClusterAssigner] = None
+    def triage(self, x):
+        """Purity thresholds on the input window. Detection only so far:
+        the declipper port is file-based and the bake is in-memory, so a
+        triggered declip is reported as needed but not applied yet."""
+        m = mono(x)
+        peak = peak_dbfs(m)
+        return {
+            'peak_dbfs': round(peak, 1),
+            'rms_dbfs': round(rms_dbfs(m), 1),
+            'crest_db': round(crest_db(m), 1),
+            'declip_needed': peak > -0.2,
+            'declip_applied': False,
+        }
 
-    # ── Cluster Assignment ─────────────────────────────────────────────
+    def bake(self, in_path, ref_path, out_dir, start_s=None):
+        a_in, _ = load_audio_48k(in_path)
+        a_ref, _ = load_audio_48k(ref_path)
+        win_in, s_in = pick_window(a_in, start_s)
+        win_ref, s_ref = pick_window(a_ref, start_s)
 
-    def _get_cluster_assigner(self) -> ClusterAssigner:
-        """Lazy-init the cluster assigner from settings."""
-        if self._cluster_assigner is None:
-            self._cluster_assigner = ClusterAssigner(
-                centroids_path=settings.CLUSTER_CENTROIDS_PATH,
-                n_clusters=settings.CLUSTER_N_CLUSTERS,
-                threshold=settings.CLUSTER_THRESHOLD,
-            )
-        return self._cluster_assigner
+        tri = self.triage(win_in)
+        mono_in, mono_ref = mono(win_in), mono(win_ref)
 
-    def assign_cluster(self, metrics_67d: np.ndarray) -> np.ndarray:
-        """
-        Assign a cluster to a 67D metrics vector and return a (K+1)-D
-        one-hot encoding.
+        knobs = self.genesis.predict_knobs(mono_in, mono_ref)
+        ir = self.genesis.synthesize_ir(knobs)
 
-        Falls back to "unknown" (all zeros + bit at index K) if the
-        centroids file is missing or the audio is too far from all centroids.
-        """
-        assigner = self._get_cluster_assigner()
-        return assigner.assign_and_encode(metrics_67d)
+        prop = np.stack([self.genesis.convolve(win_in[:, 0], ir)], axis=1)
+        if win_in.shape[1] > 1:
+            prop = np.stack([self.genesis.convolve(win_in[:, c], ir)
+                             for c in range(win_in.shape[1])], axis=1)
+        mono_prop = mono(prop)
 
-    # ── Metric Extraction ──────────────────────────────────────────────
+        lsd_in = shape_lsd_db(mono_in, mono_ref)
+        lsd_prop = shape_lsd_db(mono_prop, mono_ref)
+        report = {
+            'in_path': str(in_path),
+            'ref_path': str(ref_path),
+            'window': {'in_start_s': s_in, 'ref_start_s': s_ref},
+            'triage': tri,
+            'triage_note': ('declip flagged: port wiring pending'
+                            if tri['declip_needed'] else 'clean'),
+            'lsd': {
+                'in_vs_ref_db': round(lsd_in, 2),
+                'prop_vs_ref_db': round(lsd_prop, 2),
+                'gap_closed': round(1.0 - lsd_prop / max(lsd_in, 1e-9), 4),
+            },
+            'level': {
+                'in_rms_dbfs': round(rms_dbfs(mono_in), 1),
+                'prop_rms_dbfs': round(rms_dbfs(mono_prop), 1),
+                'ref_rms_dbfs': round(rms_dbfs(mono_ref), 1),
+            },
+            'model': {'stage': int(self.meta['stage']),
+                      'held_mae': float(self.meta['held_mae']),
+                      'const_mae': float(self.meta['const_mae']),
+                      'unseen_ir_mae': float(self.meta['unseen_ir_mae'])},
+            'knobs': self.genesis.knob_report(knobs),
+            'ir_samples': int(len(ir)),
+        }
 
-    def extract_physical_metrics(self, audio: np.ndarray, sr: int = 48000) -> Dict[str, Any]:
-        """
-        Extract LTAS (64D), LUFS (scalar), and Dynamic Range (2D) from audio.
-
-        Returns dict with keys: 'ltas', 'lufs', 'dyn_range'
-        """
-        raise NotImplementedError
-
-    def extract_clap_embedding(self, audio: np.ndarray, sr: int = 48000) -> np.ndarray:
-        """
-        Extract 512D CLAP audio embedding via frozen CLAP encoder.
-        """
-        raise NotImplementedError
-
-    # ── Specialist Routing ─────────────────────────────────────────────
-
-    def route_to_specialists(self, audio: np.ndarray, metrics: Dict[str, Any]) -> np.ndarray:
-        """
-        Check metrics against purity thresholds and route to
-        declipper / denoiser / exciter C++ plugins if needed.
-        """
-        raise NotImplementedError
-
-    # ── Agent Coordination ─────────────────────────────────────────────
-
-    def run_ursula(self, input_metrics: Dict[str, Any],
-                   reference_metrics: Dict[str, Any],
-                   cluster_onehot: Optional[np.ndarray] = None) -> Dict[str, float]:
-        """
-        Load Ursula model, perform one-shot forward pass to get DSP params,
-        unload Ursula from VRAM, return DSP parameter dict.
-
-        If cluster_onehot is None, the cluster is auto-assigned from
-        input_metrics via nearest-centroid matching.
-
-        The full Ursula input is: concat(M_input (67), M_ref (67), cluster_onehot (9)) = 143D.
-        """
-        if cluster_onehot is None:
-            metrics_67d = self._metrics_dict_to_vector(input_metrics)
-            cluster_onehot = self.assign_cluster(metrics_67d)
-
-        # TODO: actual ONNX inference
-        # Build 143D input: concat(M_input, M_ref, cluster_onehot)
-        raise NotImplementedError
-
-    def run_genesis(self, input_clap: np.ndarray,
-                    reference_clap: np.ndarray) -> np.ndarray:
-        """
-        Load Genesis model, perform one-shot forward pass to synthesize IR,
-        unload Genesis from VRAM, return IR waveform.
-        """
-        raise NotImplementedError
-
-    # ── Reflection Loop ────────────────────────────────────────────────
-
-    def bake(self, input_audio: np.ndarray, reference_audio: np.ndarray,
-             similarity_threshold: float = 0.85, max_iterations: int = 5) -> Dict[str, Any]:
-        """
-        Full bake cycle:
-        1. Extract M_in, E_in from input, M_ref, E_ref from reference
-        2. Assign cluster from M_in → cluster_onehot
-        3. Route input through specialists → A_clean, M_clean
-        4. Run Ursula(M_clean, M_ref, cluster_onehot) → DSP params → apply → A_dsp
-        5. Extract E_dsp from A_dsp; run Genesis(E_dsp, E_ref) → IR → convolve → A_prop
-        6. Extract M_prop, E_prop; compare to M_ref, E_ref
-        7. Loop: Ursula gets (M_prop, M_ref, cluster_onehot), Genesis gets (new_E_dsp, E_ref)
-        8. Return finalized DSP params and IR when similarity >= threshold
-        """
-        raise NotImplementedError
-
-    # ── Helpers ────────────────────────────────────────────────────────
-
-    @staticmethod
-    def _metrics_dict_to_vector(metrics: Dict[str, Any]) -> np.ndarray:
-        """Flatten metrics dict to 67D vector."""
-        ltas = np.asarray(metrics.get("ltas", np.zeros(64)), dtype=np.float64)
-        lufs = np.atleast_1d(np.asarray(metrics.get("lufs", 0.0), dtype=np.float64))
-        dyn = np.asarray(metrics.get("dyn_range", np.zeros(2)), dtype=np.float64)
-        return np.concatenate([ltas, lufs, dyn])
+        out_dir = Path(out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        sf.write(str(out_dir / 'processed.wav'), np.clip(prop, -1, 1), SR,
+                 subtype=CLIP_SUBTYPE)
+        sf.write(str(out_dir / 'ir.wav'), ir, SR, subtype=CLIP_SUBTYPE)
+        with open(out_dir / 'bake.json', 'w') as f:
+            json.dump(report, f, indent=1)
+        return report

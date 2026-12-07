@@ -195,8 +195,8 @@ Faurge is currently in **Phase 2: The Workbench**. The core architecture, hardwa
 ```
 [x] Phase 1: The Shell (Infrastructure, watchdog, health APIs, and dry-bypass routing)
 [>] Phase 2: The Workbench (Memory budget enforcement, C++ plugins, and portable Python ports)
-[ ] Phase 3: The Cognitive Layer (Cloud RL training for Ursula and DDSP training for Genesis)
-[ ] Phase 4: The Live Loop (Local orchestrator integration, PipeWire cross-fade, and rollout)
+[>] Phase 3: The Cognitive Layer — Ursula discontinued; Genesis lit2 TRAINED via the staged relay (held knob MAE 0.1223), packed into models/genesis/lit2-s4/
+[>] Phase 4: The Live Loop — offline bake slice SHIPPED: agents/genesis.py + core/bake_orchestrator.py + scripts/faurge_bake.py (files-in/out CLI; declip triage detection-only, PipeWire cross-fade pending). Trained zone: own-processed-twin pairs in domain; cross-clip references out of domain (−6…−17% LSD) until a cross-clip training rung.
 ```
 
-For detailed specifications of the training environment and training notebooks, see [docs/kaggle_Ursula_CHECKLIST.md](file:///home/itorousa/Documents/Code/faurge/docs/kaggle_Ursula_CHECKLIST.md).
+For a plain-language snapshot of where Genesis stands, what works, and what the current rung is testing, see [docs/genesis_state.md](file:///home/itorousa/Documents/Code/faurge/docs/genesis_state.md).
