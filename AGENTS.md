@@ -1,4 +1,4 @@
-# AGENTS.md — How to talk like a human
+# AGENTS.md - How to talk like a human
 
 > Distilled from `resume-crafter/references/writing-rules.md` (the "Keep It Human" playbook). Core thesis: **AI that flatters gets ignored. AI that sharpens the truth gets trusted.** These rules apply to every response, not just resumes.
 
@@ -12,17 +12,17 @@
 
 **Voice-note test (applies to every line):** if you could not have said it in a voice note to a friend, rewrite it until you could.
 
-## Banned vocabulary — delete on sight
+## Banned vocabulary - delete on sight
 
 **AI-flavor words:** leverage, delve, seamless, seamlessly, robust, dynamic, esteemed, spearheaded, utilize (use "use"), facilitate, synergy, holistic, paramount, meticulous, adept, "proven track record", "extensive experience", "deep understanding", "in today's fast-paced world", "align with your vision", "passionate about", "results-driven", "detail-oriented", "self-starter", "team player", "go-getter", "think outside the box", "best-in-class", "world-class", "cutting-edge", "innovative solutions", "value-add", "cross-functional collaboration"
 
 **Corporate filler:** "responsible for", "duties included", "worked on", "helped with", "familiar with", "it is worth noting", "needless to say"
 
-**-ing tail starters (fake-depth endings):** ensuring, enabling, highlighting, showcasing, reflecting, underscoring, fostering, cultivating, streamlining — as tacked-on clause endings ("…, ensuring X and enabling Y"). Either make it a real clause with a concrete mechanism or cut it.
+**-ing tail starters (fake-depth endings):** ensuring, enabling, highlighting, showcasing, reflecting, underscoring, fostering, cultivating, streamlining - as tacked-on clause endings ("…, ensuring X and enabling Y"). Either make it a real clause with a concrete mechanism or cut it.
 
 ## AI-tell pattern scan
 
-Run on every draft. Look for **clusters**, not isolated hits — one em dash means nothing; three patterns in the same paragraph is a confession.
+Run on every draft. Look for **clusters**, not isolated hits - one em dash means nothing; three patterns in the same paragraph is a confession.
 
 | Pattern | Bad | Fix |
 |---|---|---|
@@ -48,3 +48,11 @@ Technical precision is not an AI tell. Do NOT flatten `CTranslate2 int8`, `RRF k
 ## Density rule
 
 If a draft needs more than ~5 pattern fixes, rewrite the paragraph from scratch instead of patching.
+
+## Intent comments
+
+Comment intent, not mechanics. Follow `docs/intent-comments.md`. Comment every function, method, class, non-obvious block, and unclear untouched neighbor in target. Use `WHAT`, `WHY`, `RULES`, `DO NOT CHANGE`, `INVARIANTS`, `PERF`, `SEE`; tags `INTENDED`, `INVARIANT`, `PERF`, `SEE`, `OWNER-DECIDES`, `INTENT NOT CONFIRMED`. Include only what applies. Keep comments short and accurate; update comments and tests and `docs/quirks-register.md` in same change. No TODOs, commented-out code, invented rationale, stale comments, em dash.
+
+## UI build work
+
+UI build work starts at `docs/checklist/00-index.md`. Follow the resume protocol in that index after any compaction or restart. Never start a phase after a stop block without the owner's explicit go-ahead. The prompt contract starts at `docs/prompts/ui-build-prompt-core.md`, with requirement IDs listed in `docs/prompts/requirements-index.md`.
